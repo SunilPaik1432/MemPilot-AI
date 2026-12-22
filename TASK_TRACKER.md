@@ -1,0 +1,17 @@
+# MemPilot-AI — Task Tracker
+
+| Phase | Task | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| 0 | Inspect hardware, RAM, GPU, Python, Git, Docker, Ollama | DONE | 16 cores, 15.84 GB RAM (1.54 GB free), GTX 1650 4 GB |
+| 0 | Verify unresolved Mistral/vLLM KV-cache issue | DONE | `mistral-inference` archived; selected `vllm#53786` + `#54661` (Open) |
+| 0 | Compare vLLM, SGLang, llama.cpp, Transformers | DONE | Recorded in `RESEARCH.md` |
+| 1 | Write architecture & all 10 persistent docs | DONE | Approved for CPU prototype |
+| 2 | Implement core engine (`mempilot/`), oracle & CLI | DONE | Stdlib-only Python, zero heavy deps |
+| 3 | Investigate `57 → 114` eviction regression & adaptive retention | DONE | Root cause isolated; adaptive eliminates pinning regression |
+| 3 | Multi-seed 8-workload × 5-policy ablation + `tracemalloc` | DONE | 200 runs recorded in `BENCHMARK_REPORT.md` |
+| 3 | 50-seed property test & `seed=39` SWA trim bug fix | DONE | Fixed `find_coordinated_hit` rebuild-at-`common` |
+| 3 | Stress tests (100 / 1,000 / 10,000 requests) | DONE | All pass (`oracle_violations=0`, `leaked_blocks=0`) |
+| 4 | Upstream vLLM `#53786` path/API mapping | DONE | Recorded in `UPSTREAM_MAPPING.md` (no untested patch claimed) |
+| 4 | Profile & optimize `_hash_tokens` hotspot | DONE | `10× fine_grained`: **1.186s → 0.094s (12.6× faster)** |
+| 4 | Offline unprivileged Docker build & test (`--network=none`) | DONE | `mempilot-ai:0.1.0` passed **19/19 tests in 15.252s** |
+| 4 | Professional `README.md` & `ASKABLE_DESIGN_OUTLINE.md` | DONE | Committed locally; zero external submissions |
