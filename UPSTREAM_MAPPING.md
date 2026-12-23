@@ -16,7 +16,8 @@
 | `CorrectnessOracle` + property tests | `tests/v1/core/test_prefix_caching.py` | Add targeted white-box tests for: (a) interior-block eviction with surviving partial endpoint, (b) coordinated hit shorter than SWA hit exposing `NULL_BLOCK_ID` padding. |
 
 ## Patch Candidate Decision
-**No upstream patch file emitted in this repo.** Reason: local environment has 1.54 GB free RAM and no vLLM checkout/test runner, and Phase 4 rules forbid claiming upstream compatibility without execution evidence. The design above is ready to translate into a minimal PR once checked out on a machine with vLLM's test environment.
+- **#53786:** Already has an open upstream PR (`vllm-project/vllm#67547`), so no duplicate PR patch emitted.
+- **#54661 (Primary Upstream Contribution):** Implemented cleanly on branch `fix/per-group-retention-54661` (`79bff30` over `1d6fc7f`), exported to [patches/vllm_54661_per_group_retention.patch](patches/vllm_54661_per_group_retention.patch), and validated on Linux CPU CI (`51243033391`: **22 passed** in `vllm-src/tests/v1/core/test_prefix_caching.py`). Complete PR package in [patches/UPSTREAM_PR_54661.md](patches/UPSTREAM_PR_54661.md).
 
 ## Lightweight vLLM Integration Feasibility Assessment
 - **Host Constraints:** Windows 11, Python 3.14.10, `~1.54 GB` free RAM, GTX 1650 `4 GB` VRAM (WDDM). Neither `vllm`, `torch`, nor `transformers` is installed.

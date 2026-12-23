@@ -26,3 +26,6 @@
 | Final | Controlled 36-req/mode 3-way randomized Ollama benchmark (`qwen2.5:3b`) | DONE | **36/36** correct; separated native Ollama reuse (`p50_wall` `-63.8%`) from MemPilot (`sim_hit=76.02%`, `viol=0`, `leak=0`) |
 | Final | Lightweight vLLM feasibility assessment & 64-bit RSS fix | DONE | Documented in `UPSTREAM_MAPPING.md`; host (`1.54 GB` free RAM) cannot fit `vllm`/`torch` |
 | Gate | Profile p95 latency, verify RSS, add Linux CI & finalize README/checklist | DONE | `sim_avg_wall_ms=3.09 ms`, `process_rss_mb=31.14 MB`, `.github/workflows/ci.yml`, `README.md` |
+| Upstream | Implement `#54661` per-group retention & hit-min exemption in `vllm-upstream` | DONE | Branch `fix/per-group-retention-54661` (`79bff30` over `1d6fc7f`), exported `patches/vllm_54661_per_group_retention.patch` |
+| Upstream | Genuine Linux CI validation against `vllm` CPU wheel + patched `vllm-src` | DONE | GitHub Actions run `51243033391`: `mempilot-unit` (21s) & `vllm-upstream-check` (4m6s, **22 passed**) |
+| Release | Prepare upstream PR package (`patches/UPSTREAM_PR_54661.md`) | DONE | Ready for owner review; no upstream PR opened |
