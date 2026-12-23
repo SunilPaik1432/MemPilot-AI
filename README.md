@@ -1,50 +1,48 @@
 # MemPilot-AI
 
-Deterministic, stdlib-only Python prototype for **fine-grained Sliding-Window Attention (SWA) prefix caching** and KV-cache memory management, inspired by verified open issues in `vllm-project/vllm` (`#53786`, related RFC `#54661`).
+Deterministic, stdlib-first Python engine for **fine-grained Sliding-Window Attention (SWA) prefix caching**, per-group KV-cache retention, fair scheduling, and pluggable local inference integration, inspired by verified open issues in `vllm-project/vllm` (`#53786`, related RFC `#54661`).
 
-> **Scope note:** MemPilot-AI is a standalone CPU simulator prototype. It does **not** claim an upstream vLLM fix or GPU kernel benchmarks.
+> **Scope & Attribution Note:** MemPilot-AI is a standalone Python KV-cache simulator + local `OllamaBackend` integration. It does **not** claim upstream vLLM runtime integration or GPU kernel benchmarks. In local Ollama benchmarks, prefill/latency savings come from Ollama's native KV prefix reuse; MemPilot contributes deterministic KV-cache admission, scheduling, invariant checking, and fault recovery.
 
 ## Architecture
-- `mempilot/config.py` — KV-cache groups (`FULL_ATTN`, `SLIDING_WINDOW`, `HIT_INERT_DRAFT`), policy modes, pool configs.
-- `mempilot/estimator.py` — Window-capped memory estimation & admission control with headroom.
-- `mempilot/allocator.py` — Paged block pool, reference counting, safe eviction, atomic transactional alloc/rollback.
-- `mempilot/eviction.py` — `UniformLRUEviction`, strict `GroupRetentionEviction` (`#54661`), and `AdaptiveRetentionEviction`.
-- `mempilot/prefix_cache.py` — Baseline block-aligned cache vs. fine-grained SWA sub-block matching with interior-block revalidation and coordinated rebuild-at-`common` (`#53786`).
-- `mempilot/oracle.py` — Independent correctness oracle validating live block ownership, `NULL_BLOCK_ID` padding, and exact token slices.
-- `mempilot/scheduler.py` — Budget-aware fair scheduling with aging (starvation prevention) and backpressure.
-- `mempilot/simulator.py`, `mempilot/benchmarks.py`, `mempilot/cli.py` — Seeded event-driven simulator, 8-workload multi-seed ablation, and CLI.
+- [config.py](mempilot/config.py) — KV-cache groups (`FULL_ATTN`, `SLIDING_WINDOW`, `HIT_INERT_DRAFT`), policy modes, pool configs.
+- [estimator.py](mempilot/estimator.py) — Window-capped memory estimation & admission control with headroom.
+- [allocator.py](mempilot/allocator.py) — Paged block pool, reference counting, copy-on-write (`cow_clone_block`), `compact_free_list`, atomic transactional alloc/rollback.
+- [eviction.py](mempilot/eviction.py) — `UniformLRUEviction`, strict `GroupRetentionEviction` (`#54661`), and `AdaptiveRetentionEviction`.
+- [prefix_cache.py](mempilot/prefix_cache.py) — Baseline block-aligned cache vs. fine-grained SWA sub-block matching with interior-block revalidation, coordinated rebuild-at-`common` (`#53786`), and `HIT_INERT_DRAFT` cache exemption (`#54661`).
+- [oracle.py](mempilot/oracle.py) — Independent correctness oracle validating live block ownership, `NULL_BLOCK_ID` padding, and exact token slices.
+- [scheduler.py](mempilot/scheduler.py) — Budget-aware fair scheduling with DRR deficit tracking, aging (starvation prevention), and backpressure.
+- [backend.py](mempilot/backend.py) — Pluggable `InferenceBackend` (`MockBackend`, `OllamaBackend`, `OpenAICompatibleBackend`) and thread-safe `ResilientBackendExecutor` (bounded retries, backoff, circuit breaker, fallback).
+- [simulator.py](mempilot/simulator.py), [benchmarks.py](mempilot/benchmarks.py), [cli.py](mempilot/cli.py) — Seeded event-driven simulator, 8-workload multi-seed ablation, and CLI (`sim`, `bench`, `verify`, `backend`, `real-bench`).
 
-## Reproduction Commands
+## Reproducible Setup & Commands
+Requires Python 3.11+ (tested on Python 3.14.10) and `pytest` for test execution (zero third-party runtime dependencies).
 ```powershell
-python -m unittest discover -s tests -v
+python -m compileall -q mempilot tests
+python -m pytest -v
 python -m mempilot.cli verify
 python -m mempilot.cli bench --seed 42
-python -m compileall -q mempilot tests
+python -m mempilot.cli backend --kind mock --prompt "hello"
+python -m mempilot.cli sim --policy fine_grained --backend mock
 ```
-
-### Offline Docker
+With a local Ollama daemon running and `qwen2.5:3b` installed:
 ```powershell
-docker build --pull=false -t mempilot-ai:0.1.0 .
-docker run --rm --network=none mempilot-ai:0.1.0
+python -m mempilot.cli real-bench --model qwen2.5:3b --max-tokens 16 --seeds 1 7 42 --per-seed 12
 ```
 
-## Measured Results (CPU Simulator Only)
+## Measured Results
 See [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) and [TEST_REPORT.md](TEST_REPORT.md):
-- **19/19 tests pass** (unit, integration, 50-seed randomized property tests, fault injection, 100 / 1,000 / 10,000-request stress tests; `oracle_violations=0`, `leaked_blocks=0`).
-- **Multi-seed ablation (8 workloads × 5 seeds × 5 policies = 200 runs):**
-  - `unaligned_shared_prefix`: hit rate **51.32% → 70.57%** (+19.25 pp), computed prefill **698 → 422 (-39.5%)**, peak blocks **32 → 22 (-31.2%)**.
-  - `long_context`: **63.08% → 70.97%**, prefill **618 → 486 (-21.4%)**.
-  - `duplicate_requests`: **73.33% → 82.50%**, prefill **256 → 168 (-34.4%)**.
-  - `cancellation_burst`: **51.11% → 70.28%**, prefill **704 → 428 (-39.2%)**.
-  - `low_memory_pressure`: **31.09% → 38.86%**, prefill **1064 → 944 (-11.3%)**.
-  - `aligned_prefix`: identical (71.78%, zero regression).
-- **Eviction accounting:** `baseline` frees trailing partial blocks immediately (`partials_at_end=0`), whereas `fine_grained` caches them (higher raw eviction count under tight pools). Strict retention (`#54661`) pinned cold one-shot `FULL_ATTN` blocks (`105 → 114` evictions, 0% hit gain); `AdaptiveRetentionEviction` protects only `hit_count > 0`, eliminating that regression.
+- **30/30 tests pass in 11.77s** (allocator/estimator, SWA prefix cache, 50-seed property tests, 100/1k/10k stress tests, concurrent `ResilientBackendExecutor`, cancellation under memory pressure, DRR fairness, OOM recovery, CoW cloning; `oracle_violations=0`, `leaked_blocks=0`).
+- **Hybrid Eviction Fix (`hybrid_draft_pressure`, `seed=42`):** Exempting `HIT_INERT_DRAFT` from prefix-cache registration under retention/adaptive modes reduced evictions from **105 → 43 (-59.0% vs. `fine_grained`, -24.6% vs. `baseline` 57)** with `draft_evictions=0` and `24.85%` hit rate.
+- **Controlled 3-Way Ollama Benchmark (`qwen2.5:3b`, 36 req/mode, randomized order):**
+  - `baseline_unshared`: `36/36` correct, `p50/p95 wall=547.41 / 1670.88 ms`, `p50 prompt_eval=472.85 ms`, `p50/p95 decode=85.62 / 89.07 tok/s`.
+  - `ollama_native_shared`: `36/36` correct, `p50/p95 wall=198.05 / 251.64 ms` (**-63.8% p50**), `p50 prompt_eval=96.26 ms` (**-79.6% p50**).
+  - `mempilot_coordinated`: `36/36` correct, `p50/p95 wall=198.93 / 753.48 ms` (focused 12-req rerun: `204.62 / 253.31 ms`, `sim_avg_wall_ms=3.09 ms`, `process_rss_mb=31.14 MB`, `sim_oracle_violations=0`, `sim_leaked_blocks=0`).
 
-## Limitations
-- CPU simulation only (no CUDA/Triton/vLLM runtime execution).
-- Host RAM was constrained during development (`1.54 GB` free, GTX 1650 `4 GB` VRAM).
-- Upstream compatibility requires real vLLM checkout + GPU/CPU test execution (see [UPSTREAM_MAPPING.md](UPSTREAM_MAPPING.md)).
+## Limitations & CI
+- Local host (`1.54 GB` free RAM, 4 GB GTX 1650 WDDM) cannot install/run `vllm`/`torch`; see [UPSTREAM_MAPPING.md](UPSTREAM_MAPPING.md) for lightweight Linux CI feasibility.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) provides `mempilot-unit` on `ubuntu-latest` plus an optional `workflow_dispatch` `vllm-upstream-check` job (`tests/v1/core/test_prefix_caching.py`).
 
-## License & Contribution Plan
+## License & Contribution Route
 - **License:** Apache 2.0 (matching `vllm-project/vllm`).
-- **Contribution route:** Validate against live `vllm-project/vllm` branch and `tests/v1/core/test_prefix_caching.py` before opening any PR referencing `#53786`.
+- **Contribution route:** Validate against live `vllm-project/vllm` (`tests/v1/core/test_prefix_caching.py`) before opening any PR referencing `#53786`.

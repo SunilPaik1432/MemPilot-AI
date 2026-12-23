@@ -183,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
                 "peak_heap_kb": 0.0,
                 "peak_rss_mb": 0.0,
                 "sim_hits": [],
+                "sim_ms": [],
                 "sim_violations": 0,
                 "sim_leaks": 0,
             }
@@ -212,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
                     sim = KVSimulator(EngineConfig(total_blocks=256, policy_mode=PolicyMode.FINE_GRAINED_ADAPTIVE))
                     sim_res = sim.run(specs, workload_name=f"real_s{seed}")
                     d["sim_hits"].append(sim_res.metrics.prefix_hit_rate_pct)
+                    d["sim_ms"].append(sim_res.metrics.wall_time_ms)
                     d["sim_violations"] += sim_res.metrics.oracle_violations
                     d["sim_leaks"] += sim_res.metrics.leaked_blocks
                     # Execute in scheduler admission order (grouped by priority/prefix affinity).
@@ -268,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             if mode == "mempilot_coordinated":
                 row["sim_avg_hit_rate_pct"] = round(sum(d["sim_hits"]) / max(1, len(d["sim_hits"])), 2)
+                row["sim_avg_wall_ms"] = round(sum(d["sim_ms"]) / max(1, len(d["sim_ms"])), 2)
                 row["sim_oracle_violations"] = d["sim_violations"]
                 row["sim_leaked_blocks"] = d["sim_leaks"]
             summary[mode] = row

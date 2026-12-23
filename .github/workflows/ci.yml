@@ -1,0 +1,45 @@
+name: MemPilot-AI CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      run_vllm_upstream_check:
+        description: "Run lightweight CPU vLLM v1 prefix-caching test check"
+        required: false
+        default: "false"
+
+jobs:
+  mempilot-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner
+        run: pip install pytest
+      - name: Compile and run MemPilot-AI suite
+        run: |
+          python -m compileall -q mempilot tests
+          python -m pytest -v
+          python -m mempilot.cli verify
+          python -m mempilot.cli bench --seed 42
+
+  vllm-upstream-check:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_vllm_upstream_check == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Shallow-clone vLLM for CPU KV-cache unit tests
+        run: |
+          git clone --depth 1 https://github.com/vllm-project/vllm.git vllm-src
+          pip install --no-cache-dir pytest numpy torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Run vLLM v1 prefix-caching unit tests (CPU)
+        working-directory: vllm-src
+        run: pytest -q tests/v1/core/test_prefix_caching.py

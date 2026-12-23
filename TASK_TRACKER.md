@@ -25,3 +25,4 @@
 | 6/7 | Concurrency, cancellation, memory pressure, DRR fairness & OOM recovery tests | DONE | **30/30 pytest passed (11.77s)**; `leaked_blocks=0`, `oracle_violations=0` |
 | Final | Controlled 36-req/mode 3-way randomized Ollama benchmark (`qwen2.5:3b`) | DONE | **36/36** correct; separated native Ollama reuse (`p50_wall` `-63.8%`) from MemPilot (`sim_hit=76.02%`, `viol=0`, `leak=0`) |
 | Final | Lightweight vLLM feasibility assessment & 64-bit RSS fix | DONE | Documented in `UPSTREAM_MAPPING.md`; host (`1.54 GB` free RAM) cannot fit `vllm`/`torch` |
+| Gate | Profile p95 latency, verify RSS, add Linux CI & finalize README/checklist | DONE | `sim_avg_wall_ms=3.09 ms`, `process_rss_mb=31.14 MB`, `.github/workflows/ci.yml`, `README.md` |
