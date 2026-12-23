@@ -23,3 +23,5 @@
 | 6/7 | Fix hybrid eviction churn (`HIT_INERT_DRAFT` RFC `#54661` exemption) | DONE | `hybrid_draft_pressure` evictions: **105 → 43 (-59.0% vs `fine_grained`, -24.6% vs `baseline` 57)**, `draft_evictions=0`, hit rate `24.85%` |
 | 6/7 | Real Ollama `qwen2.5:3b` benchmark (`mempilot real-bench`) | DONE | `avg_wall_ms`: **943.4 → 416.8 ms (-55.8%)**; `avg_prompt_eval_ms`: **485.39 → 172.72 ms (-64.4%)** |
 | 6/7 | Concurrency, cancellation, memory pressure, DRR fairness & OOM recovery tests | DONE | **30/30 pytest passed (11.77s)**; `leaked_blocks=0`, `oracle_violations=0` |
+| Final | Controlled 36-req/mode 3-way randomized Ollama benchmark (`qwen2.5:3b`) | DONE | **36/36** correct; separated native Ollama reuse (`p50_wall` `-63.8%`) from MemPilot (`sim_hit=76.02%`, `viol=0`, `leak=0`) |
+| Final | Lightweight vLLM feasibility assessment & 64-bit RSS fix | DONE | Documented in `UPSTREAM_MAPPING.md`; host (`1.54 GB` free RAM) cannot fit `vllm`/`torch` |

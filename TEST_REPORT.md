@@ -8,7 +8,7 @@
 python -m compileall -q mempilot tests
 python -m pytest -v
 python -m mempilot.cli bench --seed 42
-python -m mempilot.cli real-bench --model qwen2.5:3b --max-tokens 16
+python -m mempilot.cli real-bench --model qwen2.5:3b --max-tokens 16 --seeds 1 7 42 --per-seed 12
 ```
 
 ## Suites

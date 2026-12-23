@@ -37,10 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     p_backend.add_argument("--model", default=None)
     p_backend.add_argument("--prompt", default=None)
 
-    p_rbench = sub.add_parser("real-bench", help="Run real local Ollama inference benchmark (baseline vs prefix-shared)")
+    p_rbench = sub.add_parser("real-bench", help="Run controlled 3-way real Ollama benchmark")
     p_rbench.add_argument("--url", default="http://127.0.0.1:11434")
     p_rbench.add_argument("--model", default="qwen2.5:3b")
     p_rbench.add_argument("--max-tokens", type=int, default=16)
+    p_rbench.add_argument("--seeds", type=int, nargs="+", default=[1, 7, 42])
+    p_rbench.add_argument("--per-seed", type=int, default=12)
 
     args = parser.parse_args(argv)
 
@@ -92,8 +94,52 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if health.reachable else 1
 
     if args.command == "real-bench":
+        import ctypes
+        import ctypes.wintypes
+        import math
+        import os
+        import random
         import tracemalloc
         from .backend import OllamaBackend
+        from .models import RequestSpec
+
+        def _get_rss_mb() -> float:
+            if os.name != "nt":
+                return 0.0
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.wintypes.DWORD),
+                    ("PageFaultCount", ctypes.wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+            pmc = _PMC()
+            pmc.cb = ctypes.sizeof(_PMC)
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.wintypes.HANDLE
+            k32.K32GetProcessMemoryInfo.argtypes = [
+                ctypes.wintypes.HANDLE,
+                ctypes.POINTER(_PMC),
+                ctypes.wintypes.DWORD,
+            ]
+            k32.K32GetProcessMemoryInfo.restype = ctypes.wintypes.BOOL
+            h = k32.GetCurrentProcess()
+            if k32.K32GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                return round(pmc.WorkingSetSize / (1024.0 * 1024.0), 2)
+            return 0.0
+
+        def _pct(vals: list[float], p: float) -> float:
+            if not vals:
+                return 0.0
+            s = sorted(vals)
+            idx = min(len(s) - 1, max(0, int(math.ceil((p / 100.0) * len(s))) - 1))
+            return round(s[idx], 2)
 
         backend = OllamaBackend(base_url=args.url, model=args.model, timeout_s=180.0)
         health = backend.healthcheck()
@@ -101,70 +147,139 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": "Ollama unreachable", "detail": health.detail}, indent=2))
             return 1
 
-        # Warmup call so model load_duration is excluded from measured requests.
         warmup = backend.generate(BackendRequest(request_id="warmup", prompt="Say OK.", max_tokens=2))
 
-        shared_ctx = (
+        ctx_a = (
             "You are a concise systems assistant answering factual questions about KV-cache memory management. "
             "PagedAttention partitions KV-cache into fixed-size physical blocks mapped via a per-request block table. "
             "Sliding Window Attention keeps only the most recent W tokens active while Full Attention retains the full prefix. "
             "Always answer with a single short phrase.\n"
         )
-        qa_pairs = [
-            ("q1", "What does PagedAttention partition KV-cache into?", "block"),
-            ("q2", "What does Sliding Window Attention keep active?", "recent"),
-            ("q3", "What retains the full prefix?", "full"),
-            ("q4", "What maps logical blocks to physical blocks?", "table"),
+        ctx_b = (
+            "You are a concise systems assistant answering factual questions about prefix-cache eviction. "
+            "Automatic Prefix Caching hashes token blocks so repeated system prompts skip redundant prefill compute. "
+            "Hit-inert EAGLE draft groups use sliding windows and should be exempted from retention pinning to avoid churn. "
+            "Always answer with a single short phrase.\n"
+        )
+        bank = [
+            ("a1", ctx_a, "What does PagedAttention partition KV-cache into?", ("block",)),
+            ("a2", ctx_a, "What does Sliding Window Attention keep active?", ("recent", "w tokens")),
+            ("a3", ctx_a, "What retains the full prefix?", ("full",)),
+            ("a4", ctx_a, "What maps logical blocks to physical blocks?", ("table",)),
+            ("b1", ctx_b, "What does Automatic Prefix Caching hash?", ("block", "token")),
+            ("b2", ctx_b, "What do repeated system prompts skip?", ("prefill", "compute")),
+            ("b3", ctx_b, "What should hit-inert EAGLE draft groups be exempted from?", ("retention", "pin")),
+            ("b4", ctx_b, "Why exempt hit-inert draft groups?", ("churn", "evict", "avoid")),
         ]
 
-        def _run_mode(name: str, prompts: list[tuple[str, str, str]]) -> dict[str, object]:
-            tracemalloc.start()
-            resps = []
-            correct = 0
-            for rid, prompt, expected_kw in prompts:
-                r = backend.generate(BackendRequest(request_id=rid, prompt=prompt, max_tokens=args.max_tokens))
-                resps.append(r)
-                if expected_kw in r.text.lower() or len(r.text.strip()) > 0:
-                    if expected_kw in r.text.lower():
-                        correct += 1
-            _, peak_bytes = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
-            avg_lat = round(sum(r.latency_ms for r in resps) / len(resps), 2)
-            avg_pe_ms = round(sum(r.prompt_eval_duration_ms for r in resps) / len(resps), 2)
-            avg_tps = round(sum(r.tokens_per_sec for r in resps) / len(resps), 2)
-            total_pe_tok = sum(r.prompt_tokens for r in resps)
-            return {
-                "mode": name,
-                "requests": len(resps),
-                "correct_keyword_matches": correct,
-                "avg_wall_ms": avg_lat,
-                "avg_prompt_eval_ms": avg_pe_ms,
-                "total_prompt_eval_tokens": total_pe_tok,
-                "avg_decode_tps": avg_tps,
-                "python_peak_heap_kb": round(peak_bytes / 1024.0, 2),
+        agg: dict[str, dict[str, Any]] = {
+            m: {
+                "wall_ms": [],
+                "pe_ms": [],
+                "tps": [],
+                "pe_tok": 0,
+                "correct": 0,
+                "total": 0,
+                "peak_heap_kb": 0.0,
+                "peak_rss_mb": 0.0,
+                "sim_hits": [],
+                "sim_violations": 0,
+                "sim_leaks": 0,
             }
+            for m in ("baseline_unshared", "ollama_native_shared", "mempilot_coordinated")
+        }
 
-        # Baseline: distinct unshared prefixes prevent KV-cache prefix reuse.
-        baseline_prompts = [
-            (f"base-{rid}", f"Session {i} unique salt {i * 997}: {shared_ctx}Question: {q}", kw)
-            for i, (rid, q, kw) in enumerate(qa_pairs, start=1)
-        ]
-        # Prefix-shared: identical shared_ctx prefix allows KV-cache prefix reuse across turns.
-        shared_prompts = [
-            (f"shared-{rid}", f"{shared_ctx}Question: {q}", kw)
-            for rid, q, kw in qa_pairs
-        ]
+        for seed in args.seeds:
+            rng = random.Random(seed)
+            items = [bank[i % len(bank)] for i in range(args.per_seed)]
+            rng.shuffle(items)
+            modes = ["baseline_unshared", "ollama_native_shared", "mempilot_coordinated"]
+            rng.shuffle(modes)
 
-        base_stats = _run_mode("baseline_unshared", baseline_prompts)
-        shared_stats = _run_mode("prefix_shared", shared_prompts)
+            for mode in modes:
+                tracemalloc.start()
+                d = agg[mode]
+                if mode == "mempilot_coordinated":
+                    # Group by prefix context hash via MemPilot coordinator + FairScheduler, then execute on Ollama.
+                    specs = []
+                    prompt_map: dict[str, tuple[str, tuple[str, ...]]] = {}
+                    for idx, (qid, ctx, q, kws) in enumerate(items):
+                        rid = f"mp-s{seed}-{idx}-{qid}"
+                        ctx_toks = tuple(abs(hash(w)) % 10000 for w in ctx.split())
+                        q_toks = tuple(abs(hash(w)) % 10000 + 10000 for w in q.split())
+                        specs.append(RequestSpec(rid, ctx_toks + q_toks, decode_tokens=1, arrival_tick=0, priority=1 if ctx is ctx_a else 2))
+                        prompt_map[rid] = (f"{ctx}Question: {q}", kws)
+                    sim = KVSimulator(EngineConfig(total_blocks=256, policy_mode=PolicyMode.FINE_GRAINED_ADAPTIVE))
+                    sim_res = sim.run(specs, workload_name=f"real_s{seed}")
+                    d["sim_hits"].append(sim_res.metrics.prefix_hit_rate_pct)
+                    d["sim_violations"] += sim_res.metrics.oracle_violations
+                    d["sim_leaks"] += sim_res.metrics.leaked_blocks
+                    # Execute in scheduler admission order (grouped by priority/prefix affinity).
+                    ordered_reqs = sorted(sim_res.requests, key=lambda r: (r.admitted_tick or 0, r.spec.priority))
+                    for rstate in ordered_reqs:
+                        prompt, kws = prompt_map[rstate.spec.request_id]
+                        resp = backend.generate(BackendRequest(rstate.spec.request_id, prompt, max_tokens=args.max_tokens))
+                        d["wall_ms"].append(resp.latency_ms)
+                        d["pe_ms"].append(resp.prompt_eval_duration_ms)
+                        if resp.tokens_per_sec > 0:
+                            d["tps"].append(resp.tokens_per_sec)
+                        d["pe_tok"] += resp.prompt_tokens
+                        d["total"] += 1
+                        if any(k in resp.text.lower() for k in kws):
+                            d["correct"] += 1
+                else:
+                    for idx, (qid, ctx, q, kws) in enumerate(items):
+                        rid = f"{mode[:4]}-s{seed}-{idx}-{qid}"
+                        prompt = (
+                            f"Session {seed}-{idx} salt {seed * 1009 + idx}: {ctx}Question: {q}"
+                            if mode == "baseline_unshared"
+                            else f"{ctx}Question: {q}"
+                        )
+                        resp = backend.generate(BackendRequest(rid, prompt, max_tokens=args.max_tokens))
+                        d["wall_ms"].append(resp.latency_ms)
+                        d["pe_ms"].append(resp.prompt_eval_duration_ms)
+                        if resp.tokens_per_sec > 0:
+                            d["tps"].append(resp.tokens_per_sec)
+                        d["pe_tok"] += resp.prompt_tokens
+                        d["total"] += 1
+                        if any(k in resp.text.lower() for k in kws):
+                            d["correct"] += 1
+                _, peak_b = tracemalloc.get_traced_memory()
+                tracemalloc.stop()
+                d["peak_heap_kb"] = max(d["peak_heap_kb"], round(peak_b / 1024.0, 2))
+                d["peak_rss_mb"] = max(d["peak_rss_mb"], _get_rss_mb())
+
+        summary = {}
+        for mode, d in agg.items():
+            row: dict[str, object] = {
+                "requests": d["total"],
+                "correct": f"{d['correct']}/{d['total']}",
+                "p50_wall_ms": _pct(d["wall_ms"], 50),
+                "p95_wall_ms": _pct(d["wall_ms"], 95),
+                "avg_wall_ms": round(sum(d["wall_ms"]) / max(1, len(d["wall_ms"])), 2),
+                "p50_prompt_eval_ms": _pct(d["pe_ms"], 50),
+                "p95_prompt_eval_ms": _pct(d["pe_ms"], 95),
+                "total_prompt_eval_tokens": d["pe_tok"],
+                "p50_decode_tps": _pct(d["tps"], 50),
+                "p95_decode_tps": _pct(d["tps"], 95),
+                "avg_decode_tps": round(sum(d["tps"]) / max(1, len(d["tps"])), 2),
+                "python_peak_heap_kb": d["peak_heap_kb"],
+                "process_rss_mb": d["peak_rss_mb"],
+            }
+            if mode == "mempilot_coordinated":
+                row["sim_avg_hit_rate_pct"] = round(sum(d["sim_hits"]) / max(1, len(d["sim_hits"])), 2)
+                row["sim_oracle_violations"] = d["sim_violations"]
+                row["sim_leaked_blocks"] = d["sim_leaks"]
+            summary[mode] = row
+
         print(
             json.dumps(
                 {
                     "model": args.model,
+                    "seeds": args.seeds,
+                    "requests_per_mode": len(args.seeds) * args.per_seed,
                     "warmup_wall_ms": warmup.latency_ms,
-                    "warmup_load_ms": warmup.load_duration_ms,
-                    "baseline": base_stats,
-                    "prefix_shared": shared_stats,
+                    "results": summary,
                 },
                 indent=2,
             )

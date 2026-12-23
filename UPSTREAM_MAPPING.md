@@ -17,3 +17,8 @@
 
 ## Patch Candidate Decision
 **No upstream patch file emitted in this repo.** Reason: local environment has 1.54 GB free RAM and no vLLM checkout/test runner, and Phase 4 rules forbid claiming upstream compatibility without execution evidence. The design above is ready to translate into a minimal PR once checked out on a machine with vLLM's test environment.
+
+## Lightweight vLLM Integration Feasibility Assessment
+- **Host Constraints:** Windows 11, Python 3.14.10, `~1.54 GB` free RAM, GTX 1650 `4 GB` VRAM (WDDM). Neither `vllm`, `torch`, nor `transformers` is installed.
+- **Why Local vLLM Is Not Feasible Here:** Full vLLM installation pulls multi-GB PyTorch/CUDA wheels and targets Linux; even CPU-only `torch` + vLLM v1 unit tests exceed comfortable RAM headroom on this 1.54 GB-free Windows host.
+- **Recommended Lightweight Path (on Linux/CI runner):** Shallow-clone `vllm-project/vllm` (`--depth 1`), install CPU `torch` + `pytest`, and run `pytest tests/v1/core/test_prefix_caching.py` in isolation (pure-Python/CPU KV-cache coordinator & SWA manager tests without loading GPU model weights). Until executed there, MemPilot-AI claims **only** local simulator + `OllamaBackend` (`qwen2.5:3b`) validation—never upstream vLLM integration.
