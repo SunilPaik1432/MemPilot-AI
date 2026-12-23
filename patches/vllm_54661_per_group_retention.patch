@@ -1,8 +1,8 @@
 diff --git a/tests/v1/core/test_prefix_caching.py b/tests/v1/core/test_prefix_caching.py
-index 5874a54..b245c35 100644
+index 5874a54..b6cdc4a 100644
 --- a/tests/v1/core/test_prefix_caching.py
 +++ b/tests/v1/core/test_prefix_caching.py
-@@ -8214,3 +8214,87 @@ def test_kv_cache_manager_encapsulation_helpers():
+@@ -8214,3 +8214,97 @@ def test_kv_cache_manager_encapsulation_helpers():
      assert manager.get_num_free_blocks() == initial_free - 1
      manager.free_block_ids([fa_bid])
      assert manager.get_num_free_blocks() == initial_free
@@ -13,16 +13,16 @@ index 5874a54..b245c35 100644
 +    full_group = new_kv_cache_group(
 +        ["target_layer"],
 +        AttentionSpec(
-+            block_size=32, num_kv_heads=1, head_size=64, dtype=torch.float16
++            block_size=32, num_kv_heads=1, head_size=1, dtype=torch.float16
 +        ),
 +    )
 +    draft_swa_group = new_kv_cache_group(
 +        ["draft_layer"],
-+        SlidingWindowSpec(
++        _swa_layer(
 +            block_size=8,
 +            num_kv_heads=1,
-+            head_size=64,
-+            dtype=torch.float16,
++            head_size=1,
++            dtype=torch.float32,
 +            sliding_window=8,
 +        ),
 +        is_draft=True,
@@ -32,7 +32,12 @@ index 5874a54..b245c35 100644
 +        kv_cache_tensors=[],
 +        kv_cache_groups=[full_group, draft_swa_group],
 +    )
-+    manager = make_kv_cache_manager(cfg, hash_block_size=8)
++    manager = make_kv_cache_manager(
++        kv_cache_config=cfg,
++        max_model_len=8192,
++        enable_caching=True,
++        hash_block_size=8,
++    )
 +    assert manager.coordinator.retention_interval_by_group == (None, 0)
 +    assert manager.coordinator._hit_inert_group_ids == frozenset({1})
 +
@@ -44,15 +49,15 @@ index 5874a54..b245c35 100644
 +    req0.num_computed_tokens = 96
 +    manager.free(req0)
 +
-+    # Evict only draft SWA cached blocks (group 1) to simulate draft cache eviction
-+    # while target full-attention blocks remain cached.
++    # Under retention_interval=0, intermediate boundary blocks (idx 3, 7) are NOT
++    # cached for the hit-inert draft SWA group, saving prefix-cache capacity.
 +    pool = manager.block_pool
-+    for blk in list(pool.free_block_queue):
-+        if blk.block_hash is not None:
-+            # Remove draft group's cached entries from the hash table if present.
-+            for h in req0.block_hashes:
-+                pool.cached_block_hash_to_block.pop((h, (1,)), None)
-+            break
++    assert pool.get_cached_block(req0.block_hashes[3], kv_cache_group_ids=[1]) is None
++    assert pool.get_cached_block(req0.block_hashes[7], kv_cache_group_ids=[1]) is None
++
++    # Evict draft SWA cached tail (group 1) while target full-attention remains cached.
++    for h in req0.block_hashes:
++        pool.cached_block_hash_to_block.pop((h, (1,)), None)
 +
 +    # Follow-up request must still hit target full-attention prefix (not choked by draft min)
 +    # and receive empty block list [] for the hit-inert draft group so it allocates fresh.
@@ -68,16 +73,16 @@ index 5874a54..b245c35 100644
 +    full_group = new_kv_cache_group(
 +        ["target_layer"],
 +        AttentionSpec(
-+            block_size=32, num_kv_heads=1, head_size=64, dtype=torch.float16
++            block_size=32, num_kv_heads=1, head_size=1, dtype=torch.float16
 +        ),
 +    )
 +    target_swa_group = new_kv_cache_group(
 +        ["swa_layer"],
-+        SlidingWindowSpec(
++        _swa_layer(
 +            block_size=8,
 +            num_kv_heads=1,
-+            head_size=64,
-+            dtype=torch.float16,
++            head_size=1,
++            dtype=torch.float32,
 +            sliding_window=8,
 +        ),
 +        is_draft=False,
@@ -87,7 +92,12 @@ index 5874a54..b245c35 100644
 +        kv_cache_tensors=[],
 +        kv_cache_groups=[full_group, target_swa_group],
 +    )
-+    manager = make_kv_cache_manager(cfg, hash_block_size=8)
++    manager = make_kv_cache_manager(
++        kv_cache_config=cfg,
++        max_model_len=8192,
++        enable_caching=True,
++        hash_block_size=8,
++    )
 +    assert manager.coordinator.retention_interval_by_group == (None, None)
 +    assert manager.coordinator._hit_inert_group_ids == frozenset()
 diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
