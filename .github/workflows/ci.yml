@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       run_vllm_upstream_check:
-        description: "Run lightweight CPU vLLM v1 prefix-caching test check"
+        description: "Run lightweight CPU vLLM v1 prefix-caching + MemPilot contribution check"
         required: false
         default: "false"
 
@@ -33,6 +33,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.run_vllm_upstream_check == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -40,6 +41,16 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/vllm-project/vllm.git vllm-src
           pip install --no-cache-dir pytest numpy torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Run vLLM v1 prefix-caching unit tests (CPU)
-        working-directory: vllm-src
-        run: pytest -q tests/v1/core/test_prefix_caching.py
+      - name: Inspect upstream #53786 targets and run vLLM + MemPilot regression checks
+        run: |
+          python - << 'EOF'
+          from pathlib import Path
+          swa = Path("vllm-src/vllm/v1/core/single_type_kv_cache_manager.py").read_text()
+          coord = Path("vllm-src/vllm/v1/core/kv_cache_coordinator.py").read_text()
+          assert "SlidingWindowManager" in swa, "SlidingWindowManager missing in upstream vLLM"
+          assert "find_longest_cache_hit" in coord, "find_longest_cache_hit missing in upstream coordinator"
+          print("Verified upstream vLLM v1 targets present.")
+          EOF
+          pip install --no-cache-dir pytest
+          pytest -q tests/test_swa_prefix_cache.py tests/test_hardening.py
+          PYTHONPATH=vllm-src pytest -q vllm-src/tests/v1/core/test_prefix_caching.py
