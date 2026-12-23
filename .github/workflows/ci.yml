@@ -52,6 +52,5 @@ jobs:
           assert "find_longest_cache_hit" in coord, "find_longest_cache_hit missing in upstream coordinator"
           print("Verified upstream vLLM v1 targets present.")
           EOF
-          pip install --no-cache-dir pytest
-          pytest -q tests/test_swa_prefix_cache.py tests/test_hardening.py
-          PYTHONPATH=vllm-src pytest -q vllm-src/tests/v1/core/test_prefix_caching.py
+          python -m pytest -q tests/test_swa_prefix_cache.py tests/test_hardening.py
+          PYTHONPATH=vllm-src python -m pytest -q vllm-src/tests/v1/core/test_prefix_caching.py
