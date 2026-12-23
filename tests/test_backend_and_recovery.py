@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mempilot.allocator import BlockAllocator
@@ -16,8 +17,8 @@ from mempilot.backend import (
     OpenAICompatibleBackend,
     ResilientBackendExecutor,
 )
-from mempilot.benchmarks import make_unaligned_shared_prefix_workload
-from mempilot.config import EngineConfig, KVGroupType, PolicyMode
+from mempilot.benchmarks import make_hybrid_draft_pressure_workload, make_unaligned_shared_prefix_workload
+from mempilot.config import EngineConfig, KVGroupConfig, KVGroupType, PolicyMode
 from mempilot.models import RequestSpec, RequestStatus
 from mempilot.simulator import KVSimulator
 
@@ -188,6 +189,81 @@ class BackendAndRecoveryTests(unittest.TestCase):
         frag = alloc.compact_free_list()
         self.assertEqual(frag, 0.0)
         alloc.assert_invariants()
+
+    def test_concurrent_resilient_executor_is_thread_safe(self) -> None:
+        fail_map = {f"c-{i}": 1 for i in range(0, 16, 4)}
+        backend = MockBackend(fail_until_attempt=fail_map)
+        executor = ResilientBackendExecutor(primary=backend, max_retries=2)
+
+        def _call(idx: int) -> str:
+            resp = executor.execute(BackendRequest(request_id=f"c-{idx}", prompt="hi", max_tokens=2))
+            return resp.request_id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            ids = list(pool.map(_call, range(16)))
+
+        self.assertEqual(len(ids), 16)
+        self.assertEqual(executor.stats.total_calls, 16)
+        self.assertEqual(executor.stats.successes, 16)
+        self.assertEqual(executor.stats.retries, 4)
+        self.assertEqual(executor.stats.failures, 0)
+
+    def test_cancellation_under_memory_pressure_zero_leaks(self) -> None:
+        specs = [
+            RequestSpec(
+                f"press-{i}",
+                tuple(100 + j for j in range(28)),
+                decode_tokens=4,
+                arrival_tick=i // 4,
+                cancel_at_step=1 if i % 2 == 0 else None,
+            )
+            for i in range(20)
+        ]
+        cfg = EngineConfig(total_blocks=40, block_size=8, max_active_requests=6, max_retries=2)
+        res = KVSimulator(cfg).run(specs, workload_name="cancel_pressure")
+        self.assertGreater(res.metrics.cancelled_requests, 0)
+        self.assertEqual(res.metrics.leaked_blocks, 0)
+        self.assertEqual(res.metrics.oracle_violations, 0)
+
+    def test_drr_and_aging_prevent_low_priority_tenant_starvation(self) -> None:
+        specs = [RequestSpec("low-0", tuple(range(16)), decode_tokens=2, arrival_tick=0, priority=0, tenant="free")]
+        for i in range(18):
+            specs.append(
+                RequestSpec(f"high-{i}", tuple(range(100, 116)), decode_tokens=3, arrival_tick=i // 2, priority=5, tenant="pro")
+            )
+        cfg = EngineConfig(total_blocks=64, max_active_requests=2, aging_ticks=2)
+        res = KVSimulator(cfg).run(specs, workload_name="tenant_fairness")
+        low = [r for r in res.requests if r.spec.request_id == "low-0"][0]
+        self.assertEqual(low.status, RequestStatus.COMPLETED)
+        self.assertLess(low.finished_tick or 9999, 40)
+        self.assertEqual(res.metrics.leaked_blocks, 0)
+
+    def test_hybrid_draft_exemption_reduces_evictions_without_losing_hits(self) -> None:
+        specs = make_hybrid_draft_pressure_workload(seed=7, count=30)
+        groups = (
+            KVGroupConfig("full_0", KVGroupType.FULL_ATTN, window_size=None, bytes_per_token=128),
+            KVGroupConfig("swa_0", KVGroupType.SLIDING_WINDOW, window_size=32, bytes_per_token=64),
+            KVGroupConfig("draft_0", KVGroupType.HIT_INERT_DRAFT, window_size=16, bytes_per_token=32),
+        )
+        base = KVSimulator(EngineConfig(total_blocks=96, policy_mode=PolicyMode.BASELINE, kv_groups=groups)).run(specs)
+        fg = KVSimulator(EngineConfig(total_blocks=96, policy_mode=PolicyMode.FINE_GRAINED, kv_groups=groups)).run(specs)
+        fga = KVSimulator(EngineConfig(total_blocks=96, policy_mode=PolicyMode.FINE_GRAINED_ADAPTIVE, kv_groups=groups)).run(specs)
+
+        self.assertLess(fga.metrics.evictions, fg.metrics.evictions)
+        self.assertLess(fga.metrics.evictions, base.metrics.evictions)
+        self.assertEqual(fga.metrics.draft_evictions, 0)
+        self.assertGreaterEqual(fga.metrics.prefix_hit_rate_pct, fg.metrics.prefix_hit_rate_pct)
+        self.assertEqual(fga.metrics.leaked_blocks, 0)
+        self.assertEqual(fga.metrics.oracle_violations, 0)
+
+    def test_oom_rollback_and_retry_exhaustion_preserves_invariants(self) -> None:
+        # Pool too small for 48-token prompt across 2 groups (needs 6 blocks, pool has 4)
+        specs = [RequestSpec("oom-0", tuple(range(48)), decode_tokens=2, arrival_tick=0)]
+        cfg = EngineConfig(total_blocks=4, block_size=16, headroom_blocks=0, max_retries=1)
+        sim = KVSimulator(cfg)
+        res = sim.run(specs, workload_name="oom_exhaustion")
+        self.assertEqual(res.metrics.leaked_blocks, 0)
+        sim.allocator.assert_invariants()
 
 
 if __name__ == "__main__":

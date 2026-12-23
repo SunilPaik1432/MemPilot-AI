@@ -66,3 +66,20 @@
 | `fine_grained` | 69.03% | 454 | 24/192 | 1.246 | 0 |
 - **Measured Delta:** `+18.83 pp` hit rate, `-37.8%` computed prefill tokens, `-29.4%` peak blocks, `-31.6%` simulated backend latency.
 - **Local Ollama check:** `ollama` client `0.40.25` installed, daemon not running on `127.0.0.1:11434` (`healthcheck().reachable == False`). Live HTTP client paths for `OllamaBackend` and `OpenAICompatibleBackend` verified via local `ThreadingHTTPServer` socket tests.
+
+## 5. Phase 6/7 Hybrid Eviction Fix (`hybrid_draft_pressure`, seed=42, 30 requests, 96 blocks)
+Exempting `KVGroupType.HIT_INERT_DRAFT` from prefix-cache registration when retention/adaptive mode is active (RFC `#54661`) eliminates draft-group cache bloat:
+| Policy | Hit % | Evictions (F/S/D) | Peak Blocks | Leaked |
+| :--- | ---: | :--- | ---: | ---: |
+| `baseline` | 22.09% | 57 (19/19/19) | 23/96 | 0 |
+| `fine_grained` | 24.85% | 105 (35/35/35) | 23/96 | 0 |
+| `retention_only` | 22.09% | 11 (6/5/0) | 24/96 | 0 |
+| `fine_grained_retention` | 24.85% | 43 (0/43/0) | 24/96 | 0 |
+| `fine_grained_adaptive` | 24.85% | **43 (22/21/0)** | 24/96 | 0 |
+
+## 6. Real Local Ollama Inference Benchmark (`mempilot real-bench --model qwen2.5:3b --max-tokens 16`)
+*Note: Measures real local `OllamaBackend` execution on `qwen2.5:3b` (warmed: `warmup_wall_ms=227.06`, `warmup_load_ms=4.78`); this is NOT upstream vLLM integration.*
+| Mode | Requests | Keyword Match | Avg Wall (ms) | Avg Prompt Eval (ms) | Prompt Eval Tok | Avg Decode (tok/s) | Peak Py Heap (KB) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline_unshared` | 4 | 3/4 | 943.4 | 485.39 | 448 | 73.55 | 141.16 |
+| `prefix_shared` | 4 | 3/4 | **416.8 (-55.8%)** | **172.72 (-64.4%)** | 405 | 69.41 | 140.64 |

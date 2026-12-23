@@ -37,6 +37,11 @@ def main(argv: list[str] | None = None) -> int:
     p_backend.add_argument("--model", default=None)
     p_backend.add_argument("--prompt", default=None)
 
+    p_rbench = sub.add_parser("real-bench", help="Run real local Ollama inference benchmark (baseline vs prefix-shared)")
+    p_rbench.add_argument("--url", default="http://127.0.0.1:11434")
+    p_rbench.add_argument("--model", default="qwen2.5:3b")
+    p_rbench.add_argument("--max-tokens", type=int, default=16)
+
     args = parser.parse_args(argv)
 
     if args.command == "sim":
@@ -85,6 +90,86 @@ def main(argv: list[str] | None = None) -> int:
             out["response"] = resp.__dict__
         print(json.dumps(out, indent=2))
         return 0 if health.reachable else 1
+
+    if args.command == "real-bench":
+        import tracemalloc
+        from .backend import OllamaBackend
+
+        backend = OllamaBackend(base_url=args.url, model=args.model, timeout_s=180.0)
+        health = backend.healthcheck()
+        if not health.reachable:
+            print(json.dumps({"error": "Ollama unreachable", "detail": health.detail}, indent=2))
+            return 1
+
+        # Warmup call so model load_duration is excluded from measured requests.
+        warmup = backend.generate(BackendRequest(request_id="warmup", prompt="Say OK.", max_tokens=2))
+
+        shared_ctx = (
+            "You are a concise systems assistant answering factual questions about KV-cache memory management. "
+            "PagedAttention partitions KV-cache into fixed-size physical blocks mapped via a per-request block table. "
+            "Sliding Window Attention keeps only the most recent W tokens active while Full Attention retains the full prefix. "
+            "Always answer with a single short phrase.\n"
+        )
+        qa_pairs = [
+            ("q1", "What does PagedAttention partition KV-cache into?", "block"),
+            ("q2", "What does Sliding Window Attention keep active?", "recent"),
+            ("q3", "What retains the full prefix?", "full"),
+            ("q4", "What maps logical blocks to physical blocks?", "table"),
+        ]
+
+        def _run_mode(name: str, prompts: list[tuple[str, str, str]]) -> dict[str, object]:
+            tracemalloc.start()
+            resps = []
+            correct = 0
+            for rid, prompt, expected_kw in prompts:
+                r = backend.generate(BackendRequest(request_id=rid, prompt=prompt, max_tokens=args.max_tokens))
+                resps.append(r)
+                if expected_kw in r.text.lower() or len(r.text.strip()) > 0:
+                    if expected_kw in r.text.lower():
+                        correct += 1
+            _, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            avg_lat = round(sum(r.latency_ms for r in resps) / len(resps), 2)
+            avg_pe_ms = round(sum(r.prompt_eval_duration_ms for r in resps) / len(resps), 2)
+            avg_tps = round(sum(r.tokens_per_sec for r in resps) / len(resps), 2)
+            total_pe_tok = sum(r.prompt_tokens for r in resps)
+            return {
+                "mode": name,
+                "requests": len(resps),
+                "correct_keyword_matches": correct,
+                "avg_wall_ms": avg_lat,
+                "avg_prompt_eval_ms": avg_pe_ms,
+                "total_prompt_eval_tokens": total_pe_tok,
+                "avg_decode_tps": avg_tps,
+                "python_peak_heap_kb": round(peak_bytes / 1024.0, 2),
+            }
+
+        # Baseline: distinct unshared prefixes prevent KV-cache prefix reuse.
+        baseline_prompts = [
+            (f"base-{rid}", f"Session {i} unique salt {i * 997}: {shared_ctx}Question: {q}", kw)
+            for i, (rid, q, kw) in enumerate(qa_pairs, start=1)
+        ]
+        # Prefix-shared: identical shared_ctx prefix allows KV-cache prefix reuse across turns.
+        shared_prompts = [
+            (f"shared-{rid}", f"{shared_ctx}Question: {q}", kw)
+            for rid, q, kw in qa_pairs
+        ]
+
+        base_stats = _run_mode("baseline_unshared", baseline_prompts)
+        shared_stats = _run_mode("prefix_shared", shared_prompts)
+        print(
+            json.dumps(
+                {
+                    "model": args.model,
+                    "warmup_wall_ms": warmup.latency_ms,
+                    "warmup_load_ms": warmup.load_duration_ms,
+                    "baseline": base_stats,
+                    "prefix_shared": shared_stats,
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     return 2
 

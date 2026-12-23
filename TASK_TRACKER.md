@@ -19,3 +19,7 @@
 | 5 | Add CoW block cloning, free-list compaction & DRR tenant fairness | DONE | `cow_clone_block`, `compact_free_list`, DRR deficit in `FairScheduler` |
 | 5 | Integrate backend + recovery into `KVSimulator` & `cli.py` | DONE | `--backend` flag on `sim`, `mempilot backend` probe command |
 | 5 | Targeted backend/recovery/CoW tests & benchmark validation | DONE | **25/25 pytest passed (11.95s)**; mock backend latency **1.821 ms → 1.246 ms (-31.6%)** |
+| 6/7 | Commit Phase 5 locally (`38adac6`) & start existing Ollama daemon | DONE | Reused installed `qwen2.5:3b` (1.9 GB); zero downloads |
+| 6/7 | Fix hybrid eviction churn (`HIT_INERT_DRAFT` RFC `#54661` exemption) | DONE | `hybrid_draft_pressure` evictions: **105 → 43 (-59.0% vs `fine_grained`, -24.6% vs `baseline` 57)**, `draft_evictions=0`, hit rate `24.85%` |
+| 6/7 | Real Ollama `qwen2.5:3b` benchmark (`mempilot real-bench`) | DONE | `avg_wall_ms`: **943.4 → 416.8 ms (-55.8%)**; `avg_prompt_eval_ms`: **485.39 → 172.72 ms (-64.4%)** |
+| 6/7 | Concurrency, cancellation, memory pressure, DRR fairness & OOM recovery tests | DONE | **30/30 pytest passed (11.77s)**; `leaked_blocks=0`, `oracle_violations=0` |

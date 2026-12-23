@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -49,6 +50,10 @@ class BackendResponse:
     completion_tokens: int
     latency_ms: float
     cached_tokens: int = 0
+    prompt_eval_duration_ms: float = 0.0
+    eval_duration_ms: float = 0.0
+    load_duration_ms: float = 0.0
+    tokens_per_sec: float = 0.0
 
 
 class InferenceBackend(Protocol):
@@ -178,20 +183,30 @@ class OllamaBackend:
                 "model": model,
                 "prompt": request.prompt,
                 "stream": False,
+                "keep_alive": "5m",
                 "options": {"num_predict": request.max_tokens, "temperature": 0.0},
             },
             timeout_s=self.timeout_s,
         )
         ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        eval_count = int(data.get("eval_count", request.max_tokens))
+        prompt_eval_ms = round(float(data.get("prompt_eval_duration", 0)) / 1e6, 2)
+        eval_ms = round(float(data.get("eval_duration", 0)) / 1e6, 2)
+        load_ms = round(float(data.get("load_duration", 0)) / 1e6, 2)
+        tps = round(eval_count / (eval_ms / 1000.0), 2) if eval_ms > 0 else 0.0
         return BackendResponse(
             request_id=request.request_id,
             backend_name=self.name,
             model=model,
             text=data.get("response", ""),
             prompt_tokens=int(data.get("prompt_eval_count", request.prefix_hit_tokens + request.prefill_tokens_computed)),
-            completion_tokens=int(data.get("eval_count", request.max_tokens)),
+            completion_tokens=eval_count,
             latency_ms=ms,
             cached_tokens=request.prefix_hit_tokens,
+            prompt_eval_duration_ms=prompt_eval_ms,
+            eval_duration_ms=eval_ms,
+            load_duration_ms=load_ms,
+            tokens_per_sec=tps,
         )
 
 
@@ -279,49 +294,53 @@ class ResilientBackendExecutor:
         self.backoff_base_s = backoff_base_s
         self.circuit_failure_threshold = circuit_failure_threshold
         self._sleep_fn = sleep_fn
+        self._lock = threading.Lock()
         self._consecutive_failures = 0
         self.circuit_open = False
         self.stats = RecoveryStats()
 
     def execute(self, request: BackendRequest) -> BackendResponse:
-        self.stats.total_calls += 1
-
-        if self.circuit_open:
-            if self.fallback is not None:
-                self.stats.fallbacks += 1
-                res = self.fallback.generate(request)
-                self.stats.successes += 1
-                return res
-            self.stats.failures += 1
-            raise BackendError("Circuit breaker is open and no fallback is configured.", retryable=False)
+        with self._lock:
+            self.stats.total_calls += 1
+            if self.circuit_open:
+                if self.fallback is not None:
+                    self.stats.fallbacks += 1
+                    res = self.fallback.generate(request)
+                    self.stats.successes += 1
+                    return res
+                self.stats.failures += 1
+                raise BackendError("Circuit breaker is open and no fallback is configured.", retryable=False)
 
         last_exc: Optional[BackendError] = None
         for attempt in range(self.max_retries + 1):
             try:
                 res = self.primary.generate(request)
-                self._consecutive_failures = 0
-                self.stats.successes += 1
+                with self._lock:
+                    self._consecutive_failures = 0
+                    self.stats.successes += 1
                 return res
             except BackendError as exc:
                 last_exc = exc
                 if not exc.retryable or attempt >= self.max_retries:
                     break
-                self.stats.retries += 1
+                with self._lock:
+                    self.stats.retries += 1
                 if self.backoff_base_s > 0.0:
                     self._sleep_fn(self.backoff_base_s * (2**attempt))
 
-        self._consecutive_failures += 1
-        if self._consecutive_failures >= self.circuit_failure_threshold:
-            self.circuit_open = True
-            self.stats.circuit_opens += 1
+        with self._lock:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= self.circuit_failure_threshold:
+                self.circuit_open = True
+                self.stats.circuit_opens += 1
 
-        if self.fallback is not None:
-            self.stats.fallbacks += 1
-            res = self.fallback.generate(request)
-            self.stats.successes += 1
-            return res
+            if self.fallback is not None:
+                self.stats.fallbacks += 1
+                res = self.fallback.generate(request)
+                self.stats.successes += 1
+                return res
 
-        self.stats.failures += 1
+            self.stats.failures += 1
         assert last_exc is not None
         raise last_exc
 

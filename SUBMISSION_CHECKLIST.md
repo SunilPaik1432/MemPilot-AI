@@ -9,8 +9,8 @@
 - [x] Phase 4 hotspot optimization (**12.6× faster** `fine_grained` kernel)
 - [x] Phase 4 offline unprivileged Docker build & run (**19/19 passed**)
 - [x] Phase 4 `README.md`, `UPSTREAM_MAPPING.md`, `ASKABLE_DESIGN_OUTLINE.md`
-- [x] Phase 5 pluggable backend (`mempilot/backend.py`), recovery executor, CoW cloning, DRR fairness & 25/25 passing tests
-- [ ] Local git commit of Phase 5 changes (pending or ready)
+- [x] Phase 5 pluggable backend (`mempilot/backend.py`), recovery executor, CoW cloning, DRR fairness & 25/25 passing tests (`38adac6`)
+- [x] Phase 6/7 hybrid eviction fix (`105 → 43`), real Ollama `qwen2.5:3b` benchmark (`-55.8%` wall, `-64.4%` prefill), concurrency/fairness/pressure/recovery tests (`30/30` passed)
 
 ## External / Askable Actions (Blocked Pending Explicit User Approval)
 - [ ] Upstream vLLM checkout + PR (never push/open without user approval)

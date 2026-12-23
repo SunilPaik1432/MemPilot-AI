@@ -29,11 +29,19 @@ class _PartialEntry:
 class GroupPrefixIndex:
     """Tracks cached full blocks and (optionally) partial-tail SWA endpoints for one group."""
 
-    def __init__(self, group: KVGroupConfig, block_size: int, match_unit: int, fine_grained: bool) -> None:
+    def __init__(
+        self,
+        group: KVGroupConfig,
+        block_size: int,
+        match_unit: int,
+        fine_grained: bool,
+        skip_cache_registration: bool = False,
+    ) -> None:
         self.group = group
         self.block_size = block_size
         self.match_unit = match_unit
         self.fine_grained = fine_grained
+        self.skip_cache_registration = skip_cache_registration
         self.full_blocks: dict[Any, int] = {}
         self.partial_tails: dict[Any, _PartialEntry] = {}
         self.stale_hits_rejected = 0
@@ -77,6 +85,8 @@ class GroupPrefixIndex:
         block_offset: int = 0,
     ) -> None:
         """Register full blocks and, when fine-grained, partial-tail SWA checkpoints."""
+        if self.skip_cache_registration:
+            return
         total_len = len(tokens)
         num_full = total_len // self.block_size
         # Register full blocks that map to live physical blocks.
@@ -263,12 +273,18 @@ class PrefixCacheCoordinator:
             PolicyMode.FINE_GRAINED_RETENTION,
             PolicyMode.FINE_GRAINED_ADAPTIVE,
         )
+        self.retention_active = config.enable_retention_policy or config.policy_mode in (
+            PolicyMode.RETENTION_ONLY,
+            PolicyMode.FINE_GRAINED_RETENTION,
+            PolicyMode.FINE_GRAINED_ADAPTIVE,
+        )
         self.groups: dict[str, GroupPrefixIndex] = {
             grp.group_id: GroupPrefixIndex(
                 group=grp,
                 block_size=config.block_size,
                 match_unit=config.prefix_match_unit,
                 fine_grained=self.fine_grained,
+                skip_cache_registration=(self.retention_active and grp.group_type == KVGroupType.HIT_INERT_DRAFT),
             )
             for grp in config.kv_groups
         }
@@ -298,7 +314,7 @@ class PrefixCacheCoordinator:
         for grp in self.config.kv_groups:
             res = self.groups[grp.group_id].find_longest_hit(self.allocator, tokens)
             results[grp.group_id] = res
-            if grp.group_type == KVGroupType.HIT_INERT_DRAFT and self.config.enable_retention_policy:
+            if grp.group_type == KVGroupType.HIT_INERT_DRAFT and self.retention_active:
                 continue
             constraining_hits.append(res.hit_tokens)
 
