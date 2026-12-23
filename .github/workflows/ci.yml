@@ -50,7 +50,8 @@ jobs:
           coord = Path("vllm-src/vllm/v1/core/kv_cache_coordinator.py").read_text()
           assert "SlidingWindowManager" in swa, "SlidingWindowManager missing in upstream vLLM"
           assert "find_longest_cache_hit" in coord, "find_longest_cache_hit missing in upstream coordinator"
-          print("Verified upstream vLLM v1 targets present.")
+          has_fg = "supports_fine_grained_hash_lookup" in swa
+          print(f"Upstream vLLM v1 targets present; supports_fine_grained_hash_lookup={has_fg}")
           EOF
           python -m pytest -q tests/test_swa_prefix_cache.py tests/test_hardening.py
-          PYTHONPATH=vllm-src python -m pytest -q vllm-src/tests/v1/core/test_prefix_caching.py
+          PYTHONPATH=vllm-src python -m pytest -q --noconftest vllm-src/tests/v1/core/test_prefix_caching.py
