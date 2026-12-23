@@ -40,7 +40,7 @@ jobs:
       - name: Shallow-clone vLLM for CPU KV-cache unit tests
         run: |
           git clone --depth 1 https://github.com/vllm-project/vllm.git vllm-src
-          pip install --no-cache-dir pytest numpy psutil msgspec pydantic prometheus_client cloudpickle blake3 pyyaml requests typing_extensions
+          pip install --no-cache-dir pytest numpy psutil msgspec pydantic prometheus_client cloudpickle blake3 pyyaml requests typing_extensions pyzmq cbor2
           pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
       - name: Inspect upstream #53786 targets and run vLLM + MemPilot regression checks
         run: |
