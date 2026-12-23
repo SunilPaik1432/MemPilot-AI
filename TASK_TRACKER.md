@@ -13,5 +13,9 @@
 | 3 | Stress tests (100 / 1,000 / 10,000 requests) | DONE | All pass (`oracle_violations=0`, `leaked_blocks=0`) |
 | 4 | Upstream vLLM `#53786` path/API mapping | DONE | Recorded in `UPSTREAM_MAPPING.md` (no untested patch claimed) |
 | 4 | Profile & optimize `_hash_tokens` hotspot | DONE | `10× fine_grained`: **1.186s → 0.094s (12.6× faster)** |
-| 4 | Offline unprivileged Docker build & test (`--network=none`) | DONE | `mempilot-ai:0.1.0` passed **19/19 tests in 15.252s** |
+| 4 | Offline unprivileged Docker build & test (`--network=none`) | DONE | `mempilot-ai:0.1.0` passed **19/19 tests in 15.252s** (prior to backend extension) |
 | 4 | Professional `README.md` & `ASKABLE_DESIGN_OUTLINE.md` | DONE | Committed locally; zero external submissions |
+| 5 | Implement pluggable backend (`mempilot/backend.py`) & recovery executor | DONE | `MockBackend`, `OllamaBackend`, `OpenAICompatibleBackend`, `ResilientBackendExecutor` (retries, circuit breaker, fallback) |
+| 5 | Add CoW block cloning, free-list compaction & DRR tenant fairness | DONE | `cow_clone_block`, `compact_free_list`, DRR deficit in `FairScheduler` |
+| 5 | Integrate backend + recovery into `KVSimulator` & `cli.py` | DONE | `--backend` flag on `sim`, `mempilot backend` probe command |
+| 5 | Targeted backend/recovery/CoW tests & benchmark validation | DONE | **25/25 pytest passed (11.95s)**; mock backend latency **1.821 ms → 1.246 ms (-31.6%)** |

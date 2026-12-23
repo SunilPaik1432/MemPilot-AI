@@ -223,6 +223,42 @@ class BlockAllocator:
         for bid in block_ids:
             self.release_block(bid)
 
+    def cow_clone_block(
+        self,
+        block_id: int,
+        tx: Optional[AllocationTx] = None,
+    ) -> int:
+        """Copy-on-write clone when mutating a shared block (ref_count > 1).
+
+        If ref_count == 1, returns block_id in-place. Otherwise allocates a fresh
+        block, copies token metadata, and decrements the original ref_count.
+        """
+        if block_id == NULL_BLOCK_ID:
+            raise ValueError("Cannot CoW-clone NULL_BLOCK_ID.")
+        src = self.blocks[block_id]
+        if src.ref_count <= 0:
+            raise RuntimeError(f"Cannot CoW-clone unreferenced block {block_id}.")
+        if src.ref_count == 1:
+            src.last_access_tick = self.tick
+            return block_id
+
+        assert src.group_id is not None and src.group_type is not None
+        dst_id = self.alloc_block(src.group_id, src.group_type, tx=tx)
+        dst = self.blocks[dst_id]
+        dst.token_hashes = src.token_hashes
+        dst.valid_tokens = src.valid_tokens
+        dst.is_partial = src.is_partial
+        self.release_block(block_id)
+        return dst_id
+
+    def compact_free_list(self) -> float:
+        """Sort free list in descending order to reduce free-list fragmentation.
+
+        Returns the post-compaction external fragmentation ratio.
+        """
+        self._free_list.sort(reverse=True)
+        return self.stats().external_frag_ratio
+
     def stats(self) -> PoolStats:
         internal_waste = 0
         for b in self.blocks:

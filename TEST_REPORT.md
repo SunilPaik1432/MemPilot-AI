@@ -1,23 +1,30 @@
-# MemPilot-AI — Test Report (Phase 3 Hardened)
+# MemPilot-AI — Test Report (Phase 5 Backend & Recovery Hardened)
 
-**Status:** PASS — **19/19 tests passed** (host: **10.424s** after Phase 4 optimization; offline Docker `mempilot-ai:0.1.0`: **15.252s**; `oracle_violations=0`, `leaked_blocks=0`).
+**Status:** PASS — **25/25 pytest tests passed in 11.95s** (`oracle_violations=0`, `leaked_blocks=0`); `mempilot verify` passed (`runs=10`, `oracle_violations=0`, `leaked_blocks=0`).
+*(Prior Phase 4 snapshot: offline Docker `mempilot-ai:0.1.0` passed 19/19 tests in 15.252s.)*
 
 ## Commands Run
 ```powershell
 python -m compileall -q mempilot tests
-python -m unittest discover -s tests -v
+python -m pytest -v
 python -m mempilot.cli verify
+python -m mempilot.cli backend --kind mock --prompt "hello"
+python -m mempilot.cli sim --policy baseline --backend mock
+python -m mempilot.cli sim --policy fine_grained --backend mock
 ```
 
 ## Suites
 - `tests/test_allocator_and_estimator.py` (5/5 OK): transactional rollback, OOM rollback, double-release guard, strict group retention ordering, SWA estimator cap & headroom.
+- `tests/test_backend_and_recovery.py` (6/6 OK):
+  - `MockBackend` + `KVSimulator` end-to-end prefill & latency savings
+  - Transient backend failure recovery via bounded retries (`retries=2`, `leaked_blocks=0`)
+  - Permanent backend failure cleanup (`failed_requests=1`, `leaked_blocks=0`, `assert_invariants()`)
+  - Circuit breaker open + fallback routing
+  - Local HTTP socket round-trip for `OllamaBackend` & `OpenAICompatibleBackend` against `ThreadingHTTPServer` stub + unreachable-port handling
+  - `cow_clone_block` (refcount=2 copy-on-write, refcount=1 in-place) & `compact_free_list`
 - `tests/test_swa_prefix_cache.py` (4/4 OK): baseline vs. fine-grained partial tail, `NULL_BLOCK_ID` window padding, evicted interior block rejects stale partial hit, group isolation.
 - `tests/test_simulation_and_properties.py` (4/4 OK): end-to-end comparison, starvation prevention via aging, cancellation cleanup (12/12, zero leaks), 25-seed randomized property checks.
-- `tests/test_hardening.py` (6/6 OK):
-  - Adaptive retention does not pin cold one-shot `FULL_ATTN` blocks
-  - Oracle rejects corrupted free-block & cross-group ownership references
-  - **50-seed randomized property test across all 5 policies** (caught and fixed real `seed=39` bug!)
-  - **Stress tests at 100, 1,000, and 10,000 requests** (all OK, peak `tracemalloc` < 32 MB, zero violations, zero leaks)
+- `tests/test_hardening.py` (6/6 OK): adaptive retention, oracle corruption rejection, 50-seed property test across all 5 policies, 100/1k/10k request stress tests.
 
 ## Critical Bug Caught & Fixed in Phase 3
 - **Coordinated SWA trim bug (`seed=39`, `FINE_GRAINED`):** When one KV group matched a longer hit than `common = min(...)`, trimming `res.block_ids[:trimmed_blocks]` exposed `NULL_BLOCK_ID` (`-1`) padding inside the shorter active sliding window (`swa_0: missing/invalid physical block inside active window at idx=0: -1`).

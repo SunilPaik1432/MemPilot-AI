@@ -7,6 +7,7 @@ import time
 from typing import Optional
 
 from .allocator import BlockAllocator, OutOfMemoryError
+from .backend import BackendError, BackendRequest, BackendResponse, InferenceBackend, ResilientBackendExecutor
 from .config import NULL_BLOCK_ID, EngineConfig, PolicyMode
 from .estimator import MemoryEstimator
 from .eviction import AdaptiveRetentionEviction, GroupRetentionEviction, UniformLRUEviction
@@ -27,7 +28,12 @@ def _percentile(values: list[int], pct: float) -> float:
 class KVSimulator:
     """Runs a seeded, deterministic workload under a configured EngineConfig."""
 
-    def __init__(self, config: EngineConfig) -> None:
+    def __init__(
+        self,
+        config: EngineConfig,
+        backend: Optional[InferenceBackend] = None,
+        backend_executor: Optional[ResilientBackendExecutor] = None,
+    ) -> None:
         self.config = config
         if config.policy_mode in (PolicyMode.FINE_GRAINED_ADAPTIVE, PolicyMode.RETENTION_ONLY):
             eviction = AdaptiveRetentionEviction()
@@ -44,6 +50,15 @@ class KVSimulator:
         self.cache = PrefixCacheCoordinator(config, self.allocator)
         self.scheduler = FairScheduler(config, self.estimator)
         self.oracle = CorrectnessOracle(config)
+        if backend_executor is not None:
+            self.backend_executor: Optional[ResilientBackendExecutor] = backend_executor
+        elif backend is not None:
+            self.backend_executor = ResilientBackendExecutor(
+                primary=backend, max_retries=config.max_retries
+            )
+        else:
+            self.backend_executor = None
+        self.backend_responses: list[BackendResponse] = []
 
     def _release_request(self, req: RequestState) -> None:
         for bids in req.block_tables.values():
@@ -147,6 +162,24 @@ class KVSimulator:
 
                 req.decode_progress += 1
                 if req.decode_progress >= req.spec.decode_tokens:
+                    if self.backend_executor is not None:
+                        breq = BackendRequest(
+                            request_id=req.spec.request_id,
+                            prompt=" ".join(str(t) for t in req.spec.prompt_tokens),
+                            max_tokens=req.spec.decode_tokens,
+                            prefix_hit_tokens=req.prefix_hit_tokens,
+                            prefill_tokens_computed=req.prefill_tokens_computed,
+                        )
+                        try:
+                            bresp = self.backend_executor.execute(breq)
+                            self.backend_responses.append(bresp)
+                        except BackendError as exc:
+                            self._release_request(req)
+                            req.status = RequestStatus.FAILED
+                            req.finished_tick = tick
+                            finished.append(req)
+                            events.append(f"t={tick} backend_fail {req.spec.request_id}: {exc}")
+                            continue
                     for bids in req.block_tables.values():
                         for bid in bids:
                             if bid != NULL_BLOCK_ID:

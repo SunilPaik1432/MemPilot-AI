@@ -10,9 +10,15 @@ from .models import RequestState
 class FairScheduler:
     """Orders waiting requests with priority + aging to avoid starvation."""
 
-    def __init__(self, config: EngineConfig, estimator: MemoryEstimator) -> None:
+    def __init__(self, config: EngineConfig, estimator: MemoryEstimator, quantum_tokens: int = 64) -> None:
         self.config = config
         self.estimator = estimator
+        self.quantum_tokens = max(1, quantum_tokens)
+        self._tenant_deficits: dict[str, int] = {}
+
+    def _tenant_key(self, req: RequestState) -> str:
+        # Group requests into fair-share classes by tenant and priority tier.
+        return f"{req.spec.tenant}:{req.spec.priority}"
 
     def pick_next_batch(
         self,
@@ -34,11 +40,20 @@ class FairScheduler:
         else:
             token_budget = self.config.max_batch_tokens
 
-        # Sort by effective priority boosted by waiting age (prevents starvation).
+        # Replenish DRR deficit for waiting classes.
+        seen_tenants = {self._tenant_key(req) for req in waiting}
+        for tkey in seen_tenants:
+            self._tenant_deficits[tkey] = min(
+                self.quantum_tokens * 4,
+                self._tenant_deficits.get(tkey, 0) + self.quantum_tokens,
+            )
+
+        # Sort by effective priority boosted by waiting age + DRR deficit (prevents starvation).
         def sort_key(req: RequestState) -> tuple[float, int, str]:
             wait = max(0, tick - req.spec.arrival_tick)
             age_boost = wait / max(1, self.config.aging_ticks)
-            return (-(req.spec.priority + age_boost), req.spec.arrival_tick, req.spec.request_id)
+            deficit_boost = self._tenant_deficits.get(self._tenant_key(req), 0) / self.quantum_tokens
+            return (-(req.spec.priority + age_boost + 0.1 * deficit_boost), req.spec.arrival_tick, req.spec.request_id)
 
         ordered = sorted(waiting, key=sort_key)
         selected: list[RequestState] = []
@@ -58,5 +73,7 @@ class FairScheduler:
             est = self.estimator.estimate_request_blocks(req_tokens, req.spec.decode_tokens)
             reserved_blocks += est
             used_tokens += req_tokens
+            tkey = self._tenant_key(req)
+            self._tenant_deficits[tkey] = max(0, self._tenant_deficits.get(tkey, 0) - req_tokens)
             selected.append(req)
         return selected

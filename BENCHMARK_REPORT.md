@@ -58,3 +58,11 @@
 - **CPU/RAM trade-off:** Sub-block indexing adds ~1.5–2.6× simulator wall time (~50 → 125 ms) and ~1.4–2.7× Python heap (~40–65 KB → 80–125 KB) per run. Still tiny in absolute terms (< 1 MB).
 - **Drop / keep optional:** `retention_only` yields 0% hit/prefill gain; strict `fine_grained_retention` increases eviction churn (`105 → 114`) without hit-rate gain. `fine_grained_adaptive` eliminates that churn penalty.
 - **Note:** Deterministic CPU prototype metrics only — no GPU numbers, no upstream vLLM claim.
+
+## 4. Backend-Integrated Simulation Benchmark (`mempilot sim --backend mock`, seed=42, 24 requests)
+| Policy | Hit % | Computed Prefill | Peak Blocks | Avg Backend Latency (ms) | Leaked Blocks |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 50.20% | 730 | 34/192 | 1.821 | 0 |
+| `fine_grained` | 69.03% | 454 | 24/192 | 1.246 | 0 |
+- **Measured Delta:** `+18.83 pp` hit rate, `-37.8%` computed prefill tokens, `-29.4%` peak blocks, `-31.6%` simulated backend latency.
+- **Local Ollama check:** `ollama` client `0.40.25` installed, daemon not running on `127.0.0.1:11434` (`healthcheck().reachable == False`). Live HTTP client paths for `OllamaBackend` and `OpenAICompatibleBackend` verified via local `ThreadingHTTPServer` socket tests.
