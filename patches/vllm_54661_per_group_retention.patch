@@ -1,8 +1,8 @@
 diff --git a/tests/v1/core/test_prefix_caching.py b/tests/v1/core/test_prefix_caching.py
-index 5874a54..2481604 100644
+index 5874a54..f63d903 100644
 --- a/tests/v1/core/test_prefix_caching.py
 +++ b/tests/v1/core/test_prefix_caching.py
-@@ -8214,3 +8214,97 @@ def test_kv_cache_manager_encapsulation_helpers():
+@@ -8214,3 +8214,98 @@ def test_kv_cache_manager_encapsulation_helpers():
      assert manager.get_num_free_blocks() == initial_free - 1
      manager.free_block_ids([fa_bid])
      assert manager.get_num_free_blocks() == initial_free
@@ -57,7 +57,8 @@ index 5874a54..2481604 100644
 +
 +    # Evict draft SWA cached tail (group 1) while target full-attention remains cached.
 +    for h in req0.block_hashes:
-+        pool.cached_block_hash_to_block.pop((h, (1,)), None)
++        for blk in pool.get_cached_block(h, kv_cache_group_ids=[1]) or []:
++            pool.cached_block_hash_to_block.pop((h, (1,)), blk.block_id)
 +
 +    # Follow-up request must still hit target full-attention prefix (not choked by draft min)
 +    # and receive empty block list [] for the hit-inert draft group so it allocates fresh.
