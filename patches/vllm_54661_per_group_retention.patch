@@ -1,5 +1,5 @@
 diff --git a/tests/v1/core/test_prefix_caching.py b/tests/v1/core/test_prefix_caching.py
-index 5874a54..b6cdc4a 100644
+index 5874a54..2481604 100644
 --- a/tests/v1/core/test_prefix_caching.py
 +++ b/tests/v1/core/test_prefix_caching.py
 @@ -8214,3 +8214,97 @@ def test_kv_cache_manager_encapsulation_helpers():
@@ -41,16 +41,16 @@ index 5874a54..b6cdc4a 100644
 +    assert manager.coordinator.retention_interval_by_group == (None, 0)
 +    assert manager.coordinator._hit_inert_group_ids == frozenset({1})
 +
-+    # Prefill and cache 96-token request.
-+    req0 = make_request("r0", list(range(96)), 8, sha256)
++    # Prefill and cache 128-token request.
++    req0 = make_request("r0", list(range(128)), 8, sha256)
 +    computed, num_hit, _ = manager.get_computed_blocks(req0)
 +    assert num_hit == 0
-+    manager.allocate_slots(req0, 96, 0, computed)
-+    req0.num_computed_tokens = 96
++    manager.allocate_slots(req0, 128, 0, computed)
++    req0.num_computed_tokens = 128
 +    manager.free(req0)
 +
-+    # Under retention_interval=0, intermediate boundary blocks (idx 3, 7) are NOT
-+    # cached for the hit-inert draft SWA group, saving prefix-cache capacity.
++    # Under retention_interval=0, intermediate boundaries (idx 3 @ 32 tok, idx 7 @ 64 tok)
++    # are NOT cached for the hit-inert draft SWA group, saving prefix-cache capacity.
 +    pool = manager.block_pool
 +    assert pool.get_cached_block(req0.block_hashes[3], kv_cache_group_ids=[1]) is None
 +    assert pool.get_cached_block(req0.block_hashes[7], kv_cache_group_ids=[1]) is None
@@ -61,7 +61,7 @@ index 5874a54..b6cdc4a 100644
 +
 +    # Follow-up request must still hit target full-attention prefix (not choked by draft min)
 +    # and receive empty block list [] for the hit-inert draft group so it allocates fresh.
-+    req1 = make_request("r1", list(range(96)), 8, sha256)
++    req1 = make_request("r1", list(range(128)), 8, sha256)
 +    computed1, num_hit1, _ = manager.get_computed_blocks(req1)
 +    assert num_hit1 > 0
 +    assert len(computed1.blocks[0]) > 0
