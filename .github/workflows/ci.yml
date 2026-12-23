@@ -37,28 +37,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Shallow-clone vLLM for lightweight upstream #53786 check
+      - name: Shallow-clone vLLM and install official CPU wheel deps
         run: |
           git clone --depth 1 https://github.com/vllm-project/vllm.git vllm-src
-          pip install --no-cache-dir pytest
-      - name: Verify upstream #53786 targets and run MemPilot SWA/hardening tests
+          pip install --no-cache-dir pytest vllm --extra-index-url https://wheels.vllm.ai/nightly/cpu
+      - name: Apply #54661 patch and run genuine upstream prefix-caching tests
         run: |
-          python - << 'EOF'
-          import ast
-          from pathlib import Path
-
-          swa_src = Path("vllm-src/vllm/v1/core/single_type_kv_cache_manager.py").read_text()
-          coord_src = Path("vllm-src/vllm/v1/core/kv_cache_coordinator.py").read_text()
-          swa_tree = ast.parse(swa_src)
-          coord_tree = ast.parse(coord_src)
-
-          swa_cls = next((n for n in swa_tree.body if isinstance(n, ast.ClassDef) and n.name == "SlidingWindowManager"), None)
-          assert swa_cls is not None, "SlidingWindowManager missing in upstream vLLM"
-          swa_methods = {n.name for n in swa_cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-          assert "find_longest_cache_hit" in swa_methods, "SlidingWindowManager.find_longest_cache_hit missing"
-
-          coord_cls = next((n for n in coord_tree.body if isinstance(n, ast.ClassDef) and n.name == "KVCacheCoordinator"), None)
-          assert coord_cls is not None, "KVCacheCoordinator missing in upstream vLLM"
-          print(f"Verified upstream vLLM targets: SlidingWindowManager methods={sorted(swa_methods)}")
-          EOF
-          python -m pytest -q tests/test_swa_prefix_cache.py tests/test_hardening.py tests/test_backend_and_recovery.py
+          git -C vllm-src apply ../patches/vllm_54661_per_group_retention.patch
+          PYTHONPATH=vllm-src python -m pytest -q --noconftest vllm-src/tests/v1/core/test_prefix_caching.py -k "retention_interval or hit_inert_draft_swa or non_draft_swa_group"
