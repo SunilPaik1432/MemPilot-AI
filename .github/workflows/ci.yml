@@ -41,7 +41,33 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/vllm-project/vllm.git vllm-src
           pip install --no-cache-dir pytest vllm --extra-index-url https://wheels.vllm.ai/nightly/cpu
-      - name: Apply #54661 patch and run genuine upstream prefix-caching tests
+      - name: Verify before-fix failure, source import, and after-fix pass
         run: |
+          # 1. Confirm modified source is imported from vllm-src (not installed wheel)
+          PYTHONPATH=vllm-src python - << 'EOF'
+          import pathlib, vllm.v1.core.kv_cache_coordinator as coord
+          p = pathlib.Path(coord.__file__).resolve()
+          assert "vllm-src" in p.parts, f"Expected vllm-src import, got {p}"
+          print(f"Confirmed source import: {p}")
+          EOF
+
+          # 2. Before fix: extract only test hunk, apply to unpatched vllm-src, confirm both new tests FAIL
+          python - << 'EOF'
+          from pathlib import Path
+          patch = Path("patches/vllm_54661_per_group_retention.patch").read_text()
+          idx = patch.index("diff --git a/tests/v1/core/test_prefix_caching.py")
+          Path("/tmp/test_only.patch").write_text(patch[idx:])
+          EOF
+          git -C vllm-src apply /tmp/test_only.patch
+          set +e
+          PYTHONPATH=vllm-src python -m pytest -q --noconftest vllm-src/tests/v1/core/test_prefix_caching.py -k "hit_inert_draft_swa"
+          rc1=$?
+          PYTHONPATH=vllm-src python -m pytest -q --noconftest vllm-src/tests/v1/core/test_prefix_caching.py -k "non_draft_swa_group"
+          rc2=$?
+          set -e
+          test "$rc1" -ne 0 && test "$rc2" -ne 0 || { echo "Expected both new tests to FAIL on unpatched upstream! rc1=$rc1 rc2=$rc2"; exit 1; }
+          git -C vllm-src checkout -- tests/v1/core/test_prefix_caching.py
+
+          # 3. After fix: apply full #54661 patch and confirm all retention + new tests PASS
           git -C vllm-src apply ../patches/vllm_54661_per_group_retention.patch
           PYTHONPATH=vllm-src python -m pytest -q --noconftest vllm-src/tests/v1/core/test_prefix_caching.py -k "retention_interval or hit_inert_draft_swa or non_draft_swa_group"
